@@ -10,7 +10,6 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
-import android.graphics.Matrix;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -66,7 +65,7 @@ public final class PhotographyActivity extends Activity {
     private final PhotoCamera camera = new PhotoCamera();
     private final AtomicBoolean previewUpdatePending = new AtomicBoolean();
     private PhotoCamera.Preview preview;
-    private ImageView image;
+    private LivePreviewView image;
     private ImageButton thumbnail;
     private Button shutter, formatButton, exposure, gain, streamButton;
     private TextView status;
@@ -137,10 +136,8 @@ public final class PhotographyActivity extends Activity {
     private void buildView() {
         FrameLayout screen = new FrameLayout(this);
         screen.setBackgroundColor(Color.BLACK);
-        image = new ImageView(this);
-        image.setScaleType(ImageView.ScaleType.MATRIX);
-        image.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> orientPreview());
-        image.setContentDescription("Live camera preview");
+        image = new LivePreviewView(this);
+        image.setOrientation(rotation, mirror);
         screen.addView(image, new FrameLayout.LayoutParams(-1, -1));
 
         flash = new View(this);
@@ -295,6 +292,7 @@ public final class PhotographyActivity extends Activity {
         runOnUiThread(() -> {
             if (!visible) return;
             streamFormats = choices;
+            if (!selected.equals(streamFormat)) image.resetZoom();
             streamFormat = selected;
             stretch = stretchSetting.optDouble("value") == 1;
             setStreaming(true, "");
@@ -339,12 +337,9 @@ public final class PhotographyActivity extends Activity {
         if (preview != null) return;
         PhotoCamera.Preview reader = camera.new Preview();
         preview = reader;
-        int size = Math.max(image.getWidth(), image.getHeight());
-        if (size <= 0) size = getResources().getDisplayMetrics().widthPixels;
-        final int targetSize = size;
         new Thread(() -> {
             try {
-                reader.read(targetSize, bitmap -> {
+                reader.read(image::decodeTarget, bitmap -> {
                     if (!previewUpdatePending.compareAndSet(false, true)) {
                         bitmap.recycle();
                         return;
@@ -355,8 +350,7 @@ public final class PhotographyActivity extends Activity {
                             bitmap.recycle();
                             return;
                         }
-                        image.setImageBitmap(bitmap);
-                        orientPreview();
+                        image.showFrame(bitmap);
                     });
                 });
             } catch (Exception failure) {
@@ -367,21 +361,6 @@ public final class PhotographyActivity extends Activity {
                 });
             }
         }, "camera-preview").start();
-    }
-
-    private void orientPreview() {
-        if (image.getDrawable() == null) return;
-        int width = image.getDrawable().getIntrinsicWidth();
-        int height = image.getDrawable().getIntrinsicHeight();
-        boolean sideways = rotation == 90 || rotation == 270;
-        float scale = Math.min(image.getWidth() / (float) (sideways ? height : width),
-                image.getHeight() / (float) (sideways ? width : height));
-        Matrix matrix = new Matrix();
-        matrix.setTranslate(-width / 2f, -height / 2f);
-        matrix.postRotate(rotation);
-        matrix.postScale(mirror ? -scale : scale, scale);
-        matrix.postTranslate(image.getWidth() / 2f, image.getHeight() / 2f);
-        image.setImageMatrix(matrix);
     }
 
     private void setStreaming(boolean active, String message) {
@@ -528,7 +507,7 @@ public final class PhotographyActivity extends Activity {
             settings.edit().putInt("formats", formats).putBoolean("match_preview", matchPreview)
                     .putBoolean("mirror", mirror).putInt("rotation", rotation).apply();
             formatButton.setText(formatLabel());
-            orientPreview();
+            image.setOrientation(rotation, mirror);
             dialog.dismiss();
             boolean requestedStretch = stretchBox.isChecked();
             if (requestedStretch == stretch || !streaming) return;

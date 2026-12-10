@@ -3,6 +3,7 @@ package org.openlivestacker;
 
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.util.Size;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -17,10 +18,13 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 final class PhotoCamera {
     private static final String BASE = OLSApi.serverUrl() + "/api";
     private static final int MAX_JPEG_BYTES = 32 * 1024 * 1024;
+    // One ARGB frame may use up to a quarter of the app heap.
+    private static final long MAX_PREVIEW_PIXELS = Math.max(1, Runtime.getRuntime().maxMemory() / 16);
 
     JSONObject get(String path) throws Exception {
         return (JSONObject) request(path, null);
@@ -69,11 +73,22 @@ final class PhotoCamera {
         return connection;
     }
 
+    static int previewSampleSize(int width, int height, Size target, long pixelLimit) {
+        double scale = Math.min(Math.max(1, target.getWidth()) / (double) width,
+                Math.max(1, target.getHeight()) / (double) height);
+        int sample = 1;
+        while (2 * sample * scale <= 1) sample *= 2;
+        while (((width + sample - 1L) / sample) * ((height + sample - 1L) / sample) > pixelLimit) {
+            sample *= 2;
+        }
+        return sample;
+    }
+
     final class Preview {
         private HttpURLConnection connection;
         private volatile boolean closed;
 
-        void read(int previewSize, Consumer<Bitmap> accept) throws IOException {
+        void read(Supplier<Size> decodeTarget, Consumer<Bitmap> accept) throws IOException {
             synchronized (this) {
                 if (closed) return;
                 connection = connect("/video/live");
@@ -95,9 +110,9 @@ final class PhotoCamera {
                     BitmapFactory.Options options = new BitmapFactory.Options();
                     options.inJustDecodeBounds = true;
                     BitmapFactory.decodeByteArray(jpeg, 0, length, options);
-                    int size = Math.max(options.outWidth, options.outHeight);
-                    options.inSampleSize = 1;
-                    while (size / (options.inSampleSize * 2) >= previewSize) options.inSampleSize *= 2;
+                    if (options.outWidth <= 0 || options.outHeight <= 0) continue;
+                    options.inSampleSize = previewSampleSize(options.outWidth, options.outHeight,
+                            decodeTarget.get(), MAX_PREVIEW_PIXELS);
                     options.inJustDecodeBounds = false;
                     Bitmap bitmap = BitmapFactory.decodeByteArray(jpeg, 0, length, options);
                     if (bitmap != null && !closed) accept.accept(bitmap);

@@ -2,6 +2,8 @@
 
 Select a camera in the launcher. Photography opens a full-screen live preview. Tap the white shutter or press Volume Up. Each accepted press saves the next complete frame delivered by the camera driver. Up to three captures can be pending or saving. The preview stays active and the shutter feedback appears immediately.
 
+Pinch the live preview to zoom up to 16×, drag to pan, and double-tap to return to the full frame. Zoom magnifies the display while retaining the selected capture resolution and framing.
+
 Use **Camera** to change stream format, resolution and binning. Choose **Mono16** for the ASI1600MM Pro's high-bit-depth stream. The format button selects any combination of PNG, JPEG, 16-bit TIFF and FITS, and controls preview stretch, rotation and mirroring. With **Match preview stretch and orientation** selected, PNG and JPEG use those settings. Linear PNG keeps the depth of a 16-bit stream. JPEG uses an 8-bit display rendition. TIFF and FITS preserve the delivered samples, including the original Bayer mosaic and its CFA pattern. TIFF stores 8-bit inputs in 16-bit samples with the same integer values. Scientific formats are available for Mono, RAW and RGB streams. Select PNG or JPEG when the camera delivers MJPEG or YUYV.
 
 The status reports saved filenames. Conventional images go to **Pictures/OpenLiveStacker** and appear in the Android gallery. TIFF and FITS go to **Download/OpenLiveStacker**. The most recent shot has a thumbnail. Use **Photos** to open either directory in the Android document picker. Android 7–9 use the public storage directories and ask for write permission on the first capture. **Advanced** opens the existing astrophotography UI against the same camera service.
