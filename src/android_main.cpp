@@ -26,7 +26,82 @@ namespace ols {
 
 extern "C" {
     static char ols_andoid_error_str[1024];
-    static std::unique_ptr<ols::OpenLiveStacker> g_stacker;
+    static std::mutex g_stacker_lock;
+    static std::shared_ptr<ols::OpenLiveStacker> g_stacker;
+
+    static std::shared_ptr<ols::OpenLiveStacker> current_stacker()
+    {
+        std::lock_guard<std::mutex> lock(g_stacker_lock);
+        return g_stacker;
+    }
+
+    struct AndroidPhoto {
+        std::shared_ptr<ols::PhotoCapture> capture;
+        ols::PhotoCapture::Ticket ticket;
+    };
+
+    void *ols_android_photo_request(int formats,char *error,int error_size)
+    {
+        try {
+            auto stacker = current_stacker();
+            if(!stacker)
+                throw ols::CamError("Camera service is stopped");
+            std::unique_ptr<AndroidPhoto> shot(new AndroidPhoto);
+            shot->capture = stacker->photography();
+            shot->ticket = stacker->request_photo(formats & (ols::photo_tiff | ols::photo_fits));
+            return shot.release();
+        }
+        catch(std::exception const &e) {
+            snprintf(error,error_size,"%s",e.what());
+            return nullptr;
+        }
+    }
+
+    int ols_android_photo_save(void *request,char const *base,int formats,
+                               int stretch,int rotation,int mirror,char *error,int error_size)
+    {
+        std::unique_ptr<AndroidPhoto> shot(static_cast<AndroidPhoto *>(request));
+        try {
+            auto frame = shot->capture->take(shot->ticket);
+            shot.reset();
+            ols::PhotoOptions options;
+            options.stretch = stretch != 0;
+            options.rotation = rotation;
+            options.mirror = mirror != 0;
+            struct Output { ols::PhotoOutput format; char const *extension; };
+            Output outputs[] = {
+                {ols::photo_png, ".png"}, {ols::photo_jpeg, ".jpg"},
+                {ols::photo_tiff, ".tiff"}, {ols::photo_fits, ".fits"},
+                {ols::photo_thumbnail, ".thumb.jpg"}
+            };
+            int written = 0;
+            std::string errors;
+            for(auto output : outputs) {
+                bool thumbnail = output.format == ols::photo_thumbnail;
+                if(thumbnail ? !written : !(formats & output.format))
+                    continue;
+                auto path = std::string(base) + output.extension;
+                try {
+                    ols::write_photo(frame,options,output.format,path);
+                    written |= output.format;
+                }
+                catch(std::exception const &e) {
+                    unlink(path.c_str());
+                    if(!thumbnail) {
+                        if(!errors.empty())
+                            errors += "; ";
+                        errors += std::string(output.extension + 1) + ": " + e.what();
+                    }
+                }
+            }
+            snprintf(error,error_size,"%s",errors.c_str());
+            return written;
+        }
+        catch(std::exception const &e) {
+            snprintf(error,error_size,"%s",e.what());
+            return 0;
+        }
+    }
     char const *ols_android_error()
     {
         return ols_andoid_error_str;
@@ -50,9 +125,18 @@ extern "C" {
             int driver_parameter,           /// FD for UVC camera, or CameraID for ASI
             int debug_driver)               /// 1 if need extra logging for camera driver
     {
+        std::lock_guard<std::mutex> lock(g_stacker_lock);
+        if(g_stacker) {
+            snprintf(ols_andoid_error_str,sizeof(ols_andoid_error_str),"Camera service is already active");
+            return 1;
+        }
         try {
-            booster::shared_ptr<booster::log::sink> logger(new ols::AndroidSink());
-            booster::log::logger::instance().add_sink(logger);
+            static bool configured = false;
+            if(!configured) {
+                booster::shared_ptr<booster::log::sink> logger(new ols::AndroidSink());
+                booster::log::logger::instance().add_sink(logger);
+                configured = true;
+            }
             BOOSTER_ERROR("ols") <<"Loading " << driver << " from " << driver_dir << " with config " << (driver_config ? driver_config : "");
 
             std::string dp = data_path;
@@ -60,7 +144,8 @@ extern "C" {
             fflush(stderr);
             FILE *fe=fopen(std::string(dp + "/stderr.txt").c_str(),"w");
             if(fe) {
-                dup2(fileno(fe),2); // redirect stder
+                dup2(fileno(fe),2);
+                fclose(fe);
             }
             fprintf(stderr,"Testing stderr\n");
             dp += "/debug";
@@ -113,26 +198,32 @@ extern "C" {
 
     int ols_android_run()
     {
+        auto stacker = current_stacker();
+        auto clear_stacker = [&] {
+            std::lock_guard<std::mutex> lock(g_stacker_lock);
+            if(g_stacker == stacker)
+                g_stacker.reset();
+        };
         try {
-            if(!g_stacker) {
+            if(!stacker) {
                 snprintf(ols_andoid_error_str,sizeof(ols_andoid_error_str),"Stacker had not started yet");
                 return 1;
             }
             BOOSTER_INFO("ols") << "Starting service";
-            g_stacker->run();
-            g_stacker.reset();
+            stacker->run();
+            clear_stacker();
         }
         catch(std::exception const &e) {
             std::ostringstream ss;
             ss << booster::trace(e);
             LOG("GOT exception %s: %s",e.what(),ss.str().c_str());
             snprintf(ols_andoid_error_str,sizeof(ols_andoid_error_str),"Run Failed:%s",e.what());
-            g_stacker.reset();
+            clear_stacker();
             return 1;
         }
         catch(...) {
             LOG("GOT Unknown exception");
-            g_stacker.reset();
+            clear_stacker();
             return 1;
         }
         return 0;
@@ -140,12 +231,14 @@ extern "C" {
     
     int ols_android_shutdown()
     {
-        if(!g_stacker) {
+        auto stacker = current_stacker();
+        if(!stacker) {
             snprintf(ols_andoid_error_str,sizeof(ols_andoid_error_str),"Stacker had not started yet");
             return 1;
         }
         try {
-            g_stacker->shutdown();
+            stacker->photography()->stop("Camera service stopped");
+            stacker->shutdown();
         }
         catch(std::exception const &e) {
             snprintf(ols_andoid_error_str,sizeof(ols_andoid_error_str),"Run Failed:%s",e.what());

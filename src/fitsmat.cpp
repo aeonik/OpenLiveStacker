@@ -1,6 +1,10 @@
 #include "fitsmat.h"
 #include <fitsio.h>
 #include <iostream>
+#include <cmath>
+#include <ctime>
+#include <cstdio>
+#include "photography.h"
 
 namespace ols {
     static void make_error(int code,char const *op,std::string const &file_name)
@@ -12,6 +16,88 @@ namespace ols {
     static void make_error(char const *error,std::string const &file_name)
     {
         throw CamError("Failed to read file " + file_name + ":" + error);
+    }
+
+    void save_photo_fits(cv::Mat const &image,std::string const &path,
+                         PhotoFrame const &frame,CamBayerType bayer)
+    {
+        fitsfile *file = nullptr;
+        int status = 0;
+        try {
+            fits_create_diskfile(&file,path.c_str(),&status);
+            if(!status) {
+                bool wide = image.depth() == CV_16U;
+                long axes[] = {image.cols, image.rows, image.channels()};
+                fits_create_img(file,wide ? USHORT_IMG : BYTE_IMG,
+                                image.channels() == 3 ? 3 : 2,axes,&status);
+                auto text_key = [&](char const *key,std::string const &value,char const *comment) {
+                    fits_write_key_str(file,key,value.c_str(),comment,&status);
+                };
+                auto number_key = [&](char const *key,double value,char const *comment) {
+                    if(std::isfinite(value))
+                        fits_write_key_dbl(file,key,value,6,comment,&status);
+                };
+                if(std::isfinite(frame.timestamp) && frame.timestamp > 0 && frame.timestamp < std::min(253402300799.0, double(std::numeric_limits<std::time_t>::max()))) {
+                    auto milliseconds = std::llround(frame.timestamp * 1000);
+                    auto seconds = static_cast<std::time_t>(milliseconds / 1000);
+                    std::tm utc{};
+#ifdef _WIN32
+                    bool valid = gmtime_s(&utc,&seconds) == 0;
+#else
+                    bool valid = gmtime_r(&seconds,&utc) != nullptr;
+#endif
+                    char date[32];
+                    if(valid && std::strftime(date,sizeof(date),"%Y-%m-%dT%H:%M:%S",&utc)) {
+                        char fraction[8];
+                        std::snprintf(fraction,sizeof(fraction),".%03d",int(milliseconds % 1000));
+                        text_key("DATE-END",std::string(date) + fraction,"Driver frame timestamp, UTC");
+                    }
+                }
+                if(!frame.metadata.camera.empty())
+                    text_key("INSTRUME",frame.metadata.camera,"Camera");
+                text_key("ROWORDER","TOP-DOWN","First row of the camera buffer comes first");
+                text_key("STREAM",stream_type_to_str(frame.format),"Camera stream format");
+                if(bayer != bayer_na)
+                    text_key("BAYERPAT",bayer_type_to_str(bayer),"CFA at the first sample");
+                int bin = frame.metadata.bin;
+                fits_write_key(file,TINT,"XBINNING",&bin,"Horizontal binning",&status);
+                fits_write_key(file,TINT,"YBINNING",&bin,"Vertical binning",&status);
+                int counter = frame.counter;
+                fits_write_key(file,TINT,"FRAMENUM",&counter,"Driver frame number",&status);
+                number_key("EXPTIME",frame.metadata.exposure_ms / 1000.0,"Exposure setting in seconds");
+                number_key("GAIN",frame.metadata.gain,"Camera gain setting");
+                number_key("CCD-TEMP",frame.metadata.temperature,"Reported sensor temperature in C");
+
+                LONGLONG count = LONGLONG(image.cols) * image.rows;
+                for(int color=0;color<image.channels() && !status;color++) {
+                    cv::Mat plane;
+                    if(image.channels() == 1)
+                        plane = image;
+                    else
+                        cv::extractChannel(image,plane,2-color); // FITS RGB planes, camera BGR samples
+                    fits_write_img(file,wide ? TUSHORT : TBYTE,1 + color * count,count,plane.data,&status);
+                }
+                fits_write_chksum(file,&status);
+            }
+            if(file) {
+                int close_status = 0;
+                fits_close_file(file,&close_status);
+                file = nullptr;
+                if(!status)
+                    status = close_status;
+            }
+            if(status) {
+                char message[FLEN_STATUS];
+                fits_get_errstatus(status,message);
+                throw CamError(std::string("Failed to write FITS: ") + message);
+            }
+        }
+        catch(...) {
+            int ignored = 0;
+            if(file)
+                fits_close_file(file,&ignored);
+            throw;
+        }
     }
 
     std::pair<cv::Mat,CamBayerType> load_fits(std::string file)

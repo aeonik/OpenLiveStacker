@@ -6,6 +6,11 @@
 namespace ols {
     void save_tiff(cv::Mat data,std::string file,bool bgr2rgb)
     {
+        save_tiff(data,file,bgr2rgb,bayer_na);
+    }
+
+    void save_tiff(cv::Mat data,std::string file,bool bgr2rgb,CamBayerType bayer)
+    {
         if(bgr2rgb) {
             cv::Mat tmp;
             if(data.channels() == 3) {
@@ -29,6 +34,17 @@ namespace ols {
             TIFFSetField(out,TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
             TIFFSetField(out,TIFFTAG_PLANARCONFIG,PLANARCONFIG_CONTIG);
             TIFFSetField(out,TIFFTAG_PHOTOMETRIC, data.channels()== 3 ? PHOTOMETRIC_RGB : PHOTOMETRIC_MINISBLACK);
+            if(bayer != bayer_na) {
+                uint16_t dimensions[] = {2, 2};
+                uint8_t colors[4];
+                auto pattern = bayer_type_to_str(bayer);
+                for(size_t i=0;i<4;i++)
+                    colors[i] = pattern[i] == 'R' ? 0 : pattern[i] == 'G' ? 1 : 2;
+                if(!TIFFSetField(out,TIFFTAG_PHOTOMETRIC,PHOTOMETRIC_CFA)
+                   || !TIFFSetField(out,TIFFTAG_CFAREPEATPATTERNDIM,dimensions)
+                   || !TIFFSetField(out,TIFFTAG_CFAPATTERN,4,colors))
+                    throw std::runtime_error("Failed to write TIFF Bayer pattern");
+            }
             switch(data.type() & CV_MAT_DEPTH_MASK) {
             case CV_8U:
             case CV_16U:
@@ -53,6 +69,8 @@ namespace ols {
                 if(TIFFWriteScanline(out,(char*)(data.data) + data.step[0]*i,i,0) < 0)
                     throw std::runtime_error("Failed to write tiff image");
             }
+            if(!TIFFWriteDirectory(out) || !TIFFFlush(out))
+                throw std::runtime_error("Failed to finish TIFF image");
         }
         catch(...) {
             TIFFClose(out);

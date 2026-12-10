@@ -32,6 +32,7 @@ namespace ols {
 
         void status()
         {
+            guard g(cam_->lock());
             switch(cam_->status()) {
             case CameraInterface::cam_closed:
                 response_["status"]="closed";
@@ -46,6 +47,9 @@ namespace ols {
                     response_["width"]=format.width;
                     response_["height"]=format.height;
                     response_["bin"]=format.bin;
+                    std::ostringstream name;
+                    name << format;
+                    response_["format_id"]=name.str();
                 }
                 break;
             }
@@ -61,6 +65,7 @@ namespace ols {
                 auto res = is_external_option(opt) ? external_option_get(opt,e) : cam_->cam().get_parameter(opt,true,e);
                 e.check();
                 val = res.cur_val;
+                cam_->observe_camera_option(opt,val);
             }
             response_["value"] = val;
         }
@@ -75,6 +80,7 @@ namespace ols {
             else
                 cam_->cam().set_parameter(opt,value,e);
             e.check();
+            cam_->observe_camera_option(opt,value);
         }
         void set_options()
         {
@@ -90,6 +96,7 @@ namespace ols {
                 else
                     cam_->cam().set_parameter(cam_opt,value,e);
                 e.check();
+                cam_->observe_camera_option(cam_opt,value);
             }
         }
         void external_options(std::vector<CamOptionId> &params)
@@ -157,6 +164,7 @@ namespace ols {
                 for(auto opt:opts) {
                     CamParam param = is_external_option(opt) ? external_option_get(opt,e) : cam.get_parameter(opt,e);
                     e.check();
+                    cam_->observe_camera_option(opt,param.cur_val);
                     params.push_back(param);
                 }
             }

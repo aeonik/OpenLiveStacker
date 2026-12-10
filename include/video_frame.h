@@ -1,4 +1,8 @@
 #pragma once
+#include <cstdlib>
+#include <cstring>
+#include <new>
+#include <ostream>
 namespace ols {
 
     class VideoFrame {

@@ -254,6 +254,7 @@ add_library(ols SHARED
     src/mount_ctl.cpp
     src/mount.cpp
     src/video_generator.cpp
+    src/photography.cpp
     src/tiffmat.cpp
     src/debug_save_processor.cpp
     src/post_processor.cpp
@@ -411,6 +412,11 @@ if(NOT ANDROID_BUILD)
     include_directories(src)
     add_executable(test_indigo_format_parsing test/test_indigo_format_parsing.cpp)
     add_executable(test_camera test/test_camera.cpp)
+    add_executable(test_photography test/test_photography.cpp)
+    set_property(TARGET test_photography PROPERTY CXX_STANDARD 17)
+    target_link_libraries(test_photography ols ${LIBTIFF} ${OPENCV_CORE} ${OPENCV_IMGCODECS} ${OLS_LIB_EXTRA})
+    enable_testing()
+    add_test(NAME photography COMMAND test_photography)
     add_executable(ols_cmd src/ols_cmd.cpp)
     add_executable(offline_ols test/offline_sim.cpp)
     add_executable(ols_plate_solver_test test/plate_solver_test.cpp)

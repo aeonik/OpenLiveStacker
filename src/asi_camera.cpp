@@ -48,6 +48,7 @@ namespace ols {
             ASI_ERROR_CODE code = ASIGetCameraPropertyByID(id,&info_);
             if(code != ASI_SUCCESS) {
                 e = make_message("Failed to access camera",code);
+                info_.CameraID = -1;
                 return;
             }
             code = ASIInitCamera(info_.CameraID);
@@ -76,7 +77,8 @@ namespace ols {
             if(e) {
                 fprintf(stderr,"Failed to close stream %s\n",e.message().c_str());
             }
-            ASICloseCamera(info_.CameraID);
+            if(info_.CameraID >= 0)
+                ASICloseCamera(info_.CameraID);
         }
         /// Camera name
         virtual std::string name(CamErrorCode &) 
@@ -257,7 +259,7 @@ namespace ols {
             stream_active_ = 1;
             thread_ = std::thread([=]() {
                 std::vector<unsigned char> buf(format.width*format.height*bpp);
-                while(true) {
+                while(stream_active_ != 0) {
                     ASI_ERROR_CODE status = ASIGetVideoData(info_.CameraID,buf.data(),buf.size(),500); 
                     if(status == ASI_SUCCESS) {
                         handle_frame(format,buf);
@@ -268,6 +270,15 @@ namespace ols {
                         continue;
                     }
                     else {
+                        std::unique_lock<std::mutex> guard(lock_);
+                        if(callback_) {
+                            auto message = make_message("ASI stream stopped", status);
+                            CamFrame error{};
+                            error.format = stream_error;
+                            error.data = message.c_str();
+                            error.data_size = message.size() + 1;
+                            callback_(error);
+                        }
                         break;
                     }
                 }
@@ -284,13 +295,11 @@ namespace ols {
                 std::unique_lock<std::mutex> guard(lock_);
                 callback_ = nullptr;
             }
-            ASI_ERROR_CODE code = ASIStopVideoCapture(info_.CameraID);
-            if(code != ASI_SUCCESS) {
-                e = make_message("Failed to stop stream",code);
-                return;
-            }
             stream_active_=0;
+            ASI_ERROR_CODE code = ASIStopVideoCapture(info_.CameraID);
             thread_.join();
+            if(code != ASI_SUCCESS && code != ASI_ERROR_CAMERA_REMOVED)
+                e = make_message("Failed to stop stream",code);
         }
 
         /// list of camera controls that the camera supports
@@ -529,7 +538,7 @@ namespace ols {
             }
         }
     private:
-        ASI_CAMERA_INFO info_;
+        ASI_CAMERA_INFO info_{};
         std::map<CamOptionId,ASI_CONTROL_CAPS> ops_map_;
         std::atomic<int> stream_active_;
         int frame_counter_ = 0;

@@ -18,7 +18,8 @@ static std::vector<cam_generator_ptr_type> driver_calls;
 
 void CameraDriver::load_driver(std::string const &name,std::string base_path,char const *opt,std::string cam_log,int cam_debug)
 {
-    if(std::find(driver_names.begin(),driver_names.end(),name) != driver_names.end())
+    bool loaded = std::find(driver_names.begin(),driver_names.end(),name) != driver_names.end();
+    if(loaded && !opt)
         return;
     if(!base_path.empty())
         base_path += "/";
@@ -46,9 +47,11 @@ void CameraDriver::load_driver(std::string const &name,std::string base_path,cha
         }
     }
 
-    driver_calls.insert(driver_calls.begin(),reinterpret_cast<cam_generator_ptr_type>(func));
-    driver_names.insert(driver_names.begin(),name);
-    so.release(); // we don't want to unload the library
+    if(!loaded) {
+        driver_calls.insert(driver_calls.begin(),reinterpret_cast<cam_generator_ptr_type>(func));
+        driver_names.insert(driver_names.begin(),name);
+        so.release(); // we don't want to unload the library
+    }
 }
 
 std::vector<std::string> CameraDriver::drivers()

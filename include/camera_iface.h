@@ -18,5 +18,6 @@ namespace ols {
         virtual CamStreamFormat stream_format() = 0;
         virtual void stop_stream() = 0;
         virtual CameraDriver &driver() = 0;
+        virtual void observe_camera_option(CamOptionId, double) {}
     };
 }

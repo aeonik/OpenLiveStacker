@@ -159,7 +159,7 @@ namespace ols {
                 frm.data_size = img.rows * img.cols * img.elemSize();
             }
 
-            frm.frame_counter = frame_counter_;
+            frm.frame_counter = frame_counter_++;
             frm.format = stream_;
             {
                 std::unique_lock<std::mutex> guard(lock_);

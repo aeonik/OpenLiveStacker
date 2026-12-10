@@ -5,3 +5,5 @@ www-data/media/js/jsdb.js
 *.swo
 *.swn
 .idea
+
+www-data/media/js/vsop87_lib.js

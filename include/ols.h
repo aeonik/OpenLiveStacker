@@ -5,6 +5,7 @@
 #include "video_stream.h"
 #include "video_generator.h"
 #include "camera_iface.h"
+#include "photography.h"
 #include <cppcms/service.h>
 #include <booster/posix_time.h>
 #include <thread>
@@ -60,6 +61,10 @@ namespace ols {
         }
 
         std::string log_queues();
+        std::shared_ptr<PhotoCapture> photography() const { return photography_; }
+        PhotoCapture::Ticket request_photo(bool scientific);
+        void observe_camera_option(CamOptionId option,double value) override;
+
 
     private:
         void guide(data_pointer_type p);
@@ -83,6 +88,8 @@ namespace ols {
         std::recursive_mutex camera_lock_;
         std::unique_ptr<Camera> camera_;
         std::unique_ptr<CameraDriver> driver_;
+        std::shared_ptr<PhotoCapture> photography_ = std::make_shared<PhotoCapture>();
+        PhotoMetadata photo_metadata_;
         bool stream_active_ = false;
         CamStreamFormat current_format_;
 

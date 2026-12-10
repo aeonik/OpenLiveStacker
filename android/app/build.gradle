@@ -1,0 +1,32 @@
+plugins {
+    id 'com.android.application' version '9.1.1'
+}
+
+android {
+    namespace 'org.openlivestacker'
+    compileSdk 36
+
+    defaultConfig {
+        applicationId 'org.openlivestacker.photography'
+        minSdk 24
+        targetSdk 34
+        versionCode 153
+        versionName '53-photography'
+        ndk.abiFilters 'arm64-v8a', 'armeabi-v7a'
+    }
+
+    sourceSets.main {
+        assets.srcDir rootProject.layout.buildDirectory.dir('staged/assets').get().asFile
+        jniLibs.srcDir rootProject.layout.buildDirectory.dir('staged/lib').get().asFile
+    }
+
+    buildFeatures.buildConfig = true
+    packaging.jniLibs.useLegacyPackaging = true
+}
+
+dependencies {
+    implementation 'net.java.dev.jna:jna:5.9.0@aar'
+    implementation 'androidx.work:work-runtime:2.9.0'
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation files(rootProject.layout.buildDirectory.file('deps/zwocamera.jar'))
+}

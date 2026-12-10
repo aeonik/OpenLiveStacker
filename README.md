@@ -42,6 +42,8 @@ It runs on Android, Linux and Windows...
 
 ## Using on Android
 
+The fork's native **Photography** mode has a shutter, Volume Up capture, and separate PNG, JPEG, TIFF and FITS options. The advanced astrophotography interface is available from the preview. See [Photography for Android](android/README.md) for controls, output folders and APK builds.
+
 Install from [Google Play](https://play.google.com/store/apps/details?id=org.openlivestacker&hl=en) or APK file directly from release page
 
 Please refer to <https://github.com/artyom-beilis/OpenLiveStacker/wiki/Open-Live-Stacker-Manual> for use instructions

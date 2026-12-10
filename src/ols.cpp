@@ -1,5 +1,6 @@
 #include "ols.h"
 #include <algorithm>
+#include <cstring>
 #include <iomanip>
 #include <cppcms/json.h>
 #include <cppcms/applications_pool.h>
@@ -111,24 +112,28 @@ void OpenLiveStacker::close_camera()
     guard g(camera_lock_);
     if(!camera_)
         return;
+    photography_->stop("Camera was closed");
     CamErrorCode e;
     camera_->stop_stream(e);
-    e.check();
     camera_.reset();
     stream_active_ = false;
+    e.check();
 }
 
 void OpenLiveStacker::stop_stream()
 {
     guard g(camera_lock_);
+    photography_->stop("Live preview stopped");
     CamErrorCode e;
     cam().stop_stream(e);
-    e.check();
     stream_active_ = false;
+    e.check();
 }
 void OpenLiveStacker::start_stream(CamStreamFormat format,double max_framerate)
 {
     guard g(camera_lock_);
+    if(stream_active_)
+        stop_stream();
     CamErrorCode e;
     max_framerate_ = max_framerate;
     int c = is_mono_stream(format.format) ? 1 : 3;
@@ -139,12 +144,53 @@ void OpenLiveStacker::start_stream(CamStreamFormat format,double max_framerate)
     dropped_since_last_update_ = 0;
     video_generator_queue_->push(frame);
 
+    photo_metadata_ = {};
+    photo_metadata_.bin = format.bin;
+    CamErrorCode name_error;
+    auto name = cam().name(name_error);
+    if(!name_error)
+        photo_metadata_.camera = name;
+    CamErrorCode options_error;
+    auto supported_options = cam().supported_options(options_error);
+    if(!options_error) {
+        for(auto option : {opt_exp, opt_gain, opt_temperature}) {
+            if(std::find(supported_options.begin(),supported_options.end(),option) == supported_options.end())
+                continue;
+            CamErrorCode error;
+            auto param = cam().get_parameter(option, true, error);
+            if(!error)
+                observe_camera_option(option,param.cur_val);
+        }
+    }
+
     cam().start_stream(format,[=](CamFrame const &cf) {
         handle_video_frame(cf);
     },e);
     e.check();
     current_format_ = format;
     stream_active_ = true;
+    photography_->start();
+}
+
+PhotoCapture::Ticket OpenLiveStacker::request_photo(bool scientific)
+{
+    guard g(camera_lock_);
+    if(!stream_active_)
+        throw CamError("Start the live preview before taking a photograph");
+    if(scientific && !photo_has_sensor_samples(current_format_.format))
+        throw CamError("Select a Mono, RAW, or RGB stream for TIFF or FITS");
+    return photography_->request(photo_metadata_);
+}
+
+void OpenLiveStacker::observe_camera_option(CamOptionId option,double value)
+{
+    guard g(camera_lock_);
+    switch(option) {
+    case opt_exp: photo_metadata_.exposure_ms = value; break;
+    case opt_gain: photo_metadata_.gain = value; break;
+    case opt_temperature: photo_metadata_.temperature = value; break;
+    default: break;
+    }
 }
 
 void OpenLiveStacker::init(std::string driver_name,int external_option)
@@ -206,8 +252,19 @@ void OpenLiveStacker::init(std::string driver_name,int external_option)
 
 void OpenLiveStacker::handle_video_frame(CamFrame const &cf)
 {
+    std::shared_ptr<VideoFrame> photo_pixels;
+    if(cf.format == stream_error) {
+        if(cf.data && cf.data_size)
+            photography_->frame_error(std::string(static_cast<char const *>(cf.data),
+                                        strnlen(static_cast<char const *>(cf.data), cf.data_size)));
+        else
+            photography_->frame_error("Camera reported a frame error");
+    }
+    else {
+        photo_pixels = photography_->offer(cf);
+    }
     auto now = booster::ptime::now();
-    if(max_framerate_ > 0 && booster::ptime::to_number(now - last_frame_ts_) < 1.0/max_framerate_)
+    if(cf.format != stream_error && max_framerate_ > 0 && booster::ptime::to_number(now - last_frame_ts_) < 1.0/max_framerate_)
         return;
     last_frame_ts_ = now;
 
@@ -242,11 +299,13 @@ void OpenLiveStacker::handle_video_frame(CamFrame const &cf)
     }
     std::shared_ptr<CameraFrame> frame(new CameraFrame());
     frame->format.format = cf.format;
-    frame->format.width  = cf.width;
-    frame->format.height = cf.height;
-    frame->bayer = cf.bayer;
-    frame->timestamp = cf.unix_timestamp;
-    frame->source_frame = std::shared_ptr<VideoFrame>(new VideoFrame(cf.data,cf.data_size));
+    if(cf.format != stream_error) {
+        frame->format.width = cf.width;
+        frame->format.height = cf.height;
+        frame->bayer = cf.bayer;
+        frame->timestamp = cf.unix_timestamp;
+    }
+    frame->source_frame = photo_pixels ? photo_pixels : std::make_shared<VideoFrame>(cf.data,cf.data_size);
     frame->dropped = dropped_since_last_update_;
     dropped_since_last_update_ = 0;
     video_generator_queue_->push(frame);
@@ -331,6 +390,11 @@ void OpenLiveStacker::shutdown()
 }
 void OpenLiveStacker::stop()
 {
+    {
+        guard g(camera_lock_);
+        photography_->stop("Camera service stopped");
+        stream_active_ = false;
+    }
     if(camera_) {
         CamErrorCode e;
         camera_->stop_stream(e);
