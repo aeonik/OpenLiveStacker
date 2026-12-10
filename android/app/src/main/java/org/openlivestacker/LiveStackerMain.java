@@ -146,7 +146,7 @@ public final class LiveStackerMain extends android.app.Activity {
                 extra += "&";
             extra += "android_view=1";
         }
-        String uri = "http://127.0.0.1:8080/" + extra;
+        String uri = OLSApi.serverUrl() + "/" + extra;
 
         Intent browserIntent;
         if (useBrowserBox.isChecked()) {

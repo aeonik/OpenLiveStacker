@@ -16,6 +16,13 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 public class OLSApi {
+    private static final String HTTP_HOST = "127.0.0.1";
+    private static final int HTTP_PORT = 18080;
+
+    static String serverUrl() {
+        return "http://" + HTTP_HOST + ":" + HTTP_PORT;
+    }
+
     public interface OLS extends Library {
         interface DownloadFunction extends Callback {
             int invoke(Pointer url, Pointer cookike, Pointer error_message, int error_message_buffer_size);
@@ -119,11 +126,6 @@ public class OLSApi {
         return api.ols_android_error();
     }
 
-    public void setHTTPOptions(String ip,int port)
-    {
-        this.ip = ip;
-        this.port = port;
-    }
     public void setMemLimitMB(int limit)
     {
         this.mem_limit_mb = limit;
@@ -148,7 +150,7 @@ public class OLSApi {
                      boolean cam_debug)  throws Exception
     {
         Log.e("OLS","DRIVER DIR" + lib);
-        check(api.ols_android_init(data,www,usr,ip,port,mem_limit_mb,lib,driver,driver_option,driver_parameter,
+        check(api.ols_android_init(data,www,usr,HTTP_HOST,HTTP_PORT,mem_limit_mb,lib,driver,driver_option,driver_parameter,
                         cam_debug ? 1: 0),
                 "init");
     }
@@ -169,8 +171,6 @@ public class OLSApi {
 
     private OLS.DownloadFunction downloader;
     protected OLS api;
-    protected String ip = "0.0.0.0";
-    protected int port = 8080;
     protected int mem_limit_mb = 0;
     protected String lib;
     protected String data;

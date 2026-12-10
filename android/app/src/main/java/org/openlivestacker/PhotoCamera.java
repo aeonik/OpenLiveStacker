@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.function.Consumer;
 
 final class PhotoCamera {
-    private static final String BASE = "http://127.0.0.1:8080/api";
+    private static final String BASE = OLSApi.serverUrl() + "/api";
     private static final int MAX_JPEG_BYTES = 32 * 1024 * 1024;
 
     JSONObject get(String path) throws Exception {

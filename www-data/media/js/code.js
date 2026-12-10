@@ -499,7 +499,7 @@ function changeStackerStatus(new_status)
         ui_ctl.save=false;
         ui_ctl.cancel=false;
         ui_ctl.pp=false;
-        ui_ctl.shapr=false;
+        ui_ctl.sharp=false;
         ui_ctl.live = false;
         ui_ctl.stats = false;
     }

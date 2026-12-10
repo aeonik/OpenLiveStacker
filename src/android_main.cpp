@@ -209,7 +209,7 @@ extern "C" {
                 snprintf(ols_andoid_error_str,sizeof(ols_andoid_error_str),"Stacker had not started yet");
                 return 1;
             }
-            BOOSTER_INFO("ols") << "Starting service";
+            BOOSTER_INFO("ols") << "Starting service on " << stacker->http_ip << ":" << stacker->http_port;
             stacker->run();
             clear_stacker();
         }
@@ -217,6 +217,7 @@ extern "C" {
             std::ostringstream ss;
             ss << booster::trace(e);
             LOG("GOT exception %s: %s",e.what(),ss.str().c_str());
+            BOOSTER_ERROR("ols") << "Camera service failed: " << e.what();
             snprintf(ols_andoid_error_str,sizeof(ols_andoid_error_str),"Run Failed:%s",e.what());
             clear_stacker();
             return 1;
