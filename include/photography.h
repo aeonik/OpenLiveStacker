@@ -15,6 +15,8 @@ namespace ols {
         int bin = 1;
         double exposure_ms = std::numeric_limits<double>::quiet_NaN();
         double gain = std::numeric_limits<double>::quiet_NaN();
+        double offset = std::numeric_limits<double>::quiet_NaN();
+        CamSensorInfo sensor;
         double temperature = std::numeric_limits<double>::quiet_NaN();
     };
 

@@ -178,7 +178,7 @@ void encoding_test(std::filesystem::path const &out)
     fitsfile *file = nullptr;
     int status = 0, dimensions = 0, bitpix = 0, valid_data = 0, valid_header = 0;
     long axes[3] = {};
-    char cfa[FLEN_VALUE], timestamp[FLEN_VALUE], instrument[FLEN_VALUE];
+    char cfa[FLEN_VALUE], timestamp[FLEN_VALUE], instrument[FLEN_VALUE], alignment[FLEN_VALUE];
     double exposure = 0, gain = 0, temperature = 0;
     int ybin = 0, xbin = 0, counter = 0;
     uint16_t decoded[24] = {};
@@ -189,6 +189,7 @@ void encoding_test(std::filesystem::path const &out)
     fits_read_key(file, TSTRING, "BAYERPAT", cfa, nullptr, &status);
     fits_read_key(file, TSTRING, "DATE-END", timestamp, nullptr, &status);
     fits_read_key(file, TSTRING, "INSTRUME", instrument, nullptr, &status);
+    fits_read_key(file, TSTRING, "BITALIGN", alignment, nullptr, &status);
     fits_read_key(file, TDOUBLE, "EXPTIME", &exposure, nullptr, &status);
     fits_read_key(file, TDOUBLE, "GAIN", &gain, nullptr, &status);
     fits_read_key(file, TDOUBLE, "CCD-TEMP", &temperature, nullptr, &status);
@@ -201,7 +202,8 @@ void encoding_test(std::filesystem::path const &out)
     check(bitpix == 16 && dimensions == 2 && axes[0] == 6 && axes[1] == 4, "FITS lost dimensions or depth");
     check(std::equal(std::begin(values), std::end(values), decoded), "FITS changed native Bayer samples");
     check(std::string(cfa) == "GRBG" && std::string(timestamp) == "2025-10-09T08:53:20.125"
-          && std::string(instrument) == "Synthetic camera", "Incorrect FITS acquisition metadata");
+          && std::string(instrument) == "Synthetic camera" && std::string(alignment) == "UNKNOWN",
+          "Incorrect FITS acquisition metadata");
     check(exposure == 0.1235 && gain == 120 && temperature == -10.25
           && xbin == 2 && ybin == 2 && counter == 27, "Incorrect FITS camera settings");
 
@@ -238,6 +240,59 @@ void encoding_test(std::filesystem::path const &out)
 }
 }
 
+#ifdef WITH_CFITSIO
+static void sensor_metadata_test(std::filesystem::path const &out)
+{
+    uint16_t values[24] = {0, 16, 32, 255 << 4, 2048 << 4, 4095 << 4};
+    auto incoming = sensor_frame(values, 1);
+    PhotoCapture capture;
+    capture.start();
+    PhotoMetadata metadata;
+    metadata.offset = 0; // Zero is a valid camera setting.
+    metadata.sensor = {3.8, 12, CamBitAlignment::msb, 4};
+    auto request = capture.request(metadata);
+    capture.offer(incoming);
+    auto frame = capture.take(request);
+
+    auto known = (out / "sensor.fits").string();
+    write_photo(frame, {}, photo_fits, known);
+    fitsfile *file = nullptr;
+    int status = 0, adc = 0, shift = 0, bitpix = 0;
+    double offset = -1, pitch = 0;
+    char alignment[FLEN_VALUE];
+    uint16_t decoded[24] = {};
+    fits_open_file(&file, known.c_str(), READONLY, &status);
+    check(status == 0, "Could not open FITS with sensor metadata");
+    fits_read_key(file, TDOUBLE, "PIXPITCH", &pitch, nullptr, &status);
+    fits_read_key(file, TDOUBLE, "OFFSET", &offset, nullptr, &status);
+    fits_read_key(file, TINT, "BITPIX", &bitpix, nullptr, &status);
+    fits_read_key(file, TINT, "ADCBITS", &adc, nullptr, &status);
+    fits_read_key(file, TINT, "BITSHIFT", &shift, nullptr, &status);
+    fits_read_key(file, TSTRING, "BITALIGN", alignment, nullptr, &status);
+    fits_read_img(file, TUSHORT, 1, 24, nullptr, decoded, nullptr, &status);
+    fits_close_file(file, &status);
+    check(status == 0 && pitch == 3.8 && offset == 0 && bitpix == 16 && adc == 12 && shift == 4
+          && std::string(alignment) == "MSB", "Incorrect FITS sensor metadata");
+    check(std::equal(std::begin(values), std::end(values), decoded), "Sensor metadata changed sample values");
+
+    auto unknown = (out / "unknown.fits").string();
+    frame.metadata = {};
+    write_photo(frame, {}, photo_fits, unknown);
+    fits_open_file(&file, unknown.c_str(), READONLY, &status);
+    check(status == 0, "Could not open FITS with unknown sensor metadata");
+    fits_read_key(file, TSTRING, "BITALIGN", alignment, nullptr, &status);
+    check(status == 0 && std::string(alignment) == "UNKNOWN", "Bit alignment was inferred from samples");
+    for(auto key : {"OFFSET", "ADCBITS", "PIXPITCH", "BITSHIFT"}) {
+        char card[FLEN_CARD];
+        fits_read_card(file, key, card, &status);
+        check(status == KEY_NO_EXIST, "FITS invented unavailable sensor metadata");
+        status = 0;
+    }
+    fits_close_file(file, &status);
+    check(status == 0, "Could not close FITS with unknown sensor metadata");
+}
+#endif
+
 int main()
 {
     try {
@@ -247,6 +302,9 @@ int main()
         try {
             capture_test();
             encoding_test(out);
+#ifdef WITH_CFITSIO
+            sensor_metadata_test(out);
+#endif
         }
         catch(...) {
             std::filesystem::remove_all(out);

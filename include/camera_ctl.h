@@ -7,6 +7,7 @@
 #include <booster/log.h>
 #include <sstream>
 #include <iomanip>
+#include <limits>
 #include "ctl_app.h"
 
 namespace ols {
@@ -71,33 +72,13 @@ namespace ols {
         }
         void set_opt(std::string id)
         {
-            double value = content_.get<double>("value");
-            CamOptionId opt = cam_option_id_from_string_id(id);
-            guard g(cam_->lock());
-            CamErrorCode e;
-            if(is_external_option(opt))
-                external_option_set(opt,value,e);
-            else
-                cam_->cam().set_parameter(opt,value,e);
-            e.check();
-            cam_->observe_camera_option(opt,value);
+            set_camera_option(cam_option_id_from_string_id(id),content_.get<double>("value"));
         }
         void set_options()
         {
-            cppcms::json::array const &opts = content_.array();
-            for(cppcms::json::value const &opt: opts) {
-                double value = opt.get<double>("value");
-                std::string opt_id = opt.get<std::string>("id");
-                CamOptionId cam_opt = cam_option_id_from_string_id(opt_id);
-                guard g(cam_->lock());
-                CamErrorCode e;
-                if(is_external_option(cam_opt))
-                    external_option_set(cam_opt,value,e);
-                else
-                    cam_->cam().set_parameter(cam_opt,value,e);
-                e.check();
-                cam_->observe_camera_option(cam_opt,value);
-            }
+            for(auto const &opt : content_.array())
+                set_camera_option(cam_option_id_from_string_id(opt.get<std::string>("id")),
+                                  opt.get<double>("value"));
         }
         void external_options(std::vector<CamOptionId> &params)
         {
@@ -241,6 +222,22 @@ namespace ols {
             load_formats(response_);
         }
     private:
+        void set_camera_option(CamOptionId opt,double value)
+        {
+            guard g(cam_->lock());
+            CamErrorCode e;
+            if(is_external_option(opt))
+                external_option_set(opt,value,e);
+            else
+                cam_->cam().set_parameter(opt,value,e);
+            e.check();
+            if(opt == opt_black_level) {
+                auto setting = cam_->cam().get_parameter(opt,true,e);
+                value = e ? std::numeric_limits<double>::quiet_NaN() : setting.cur_val;
+            }
+            cam_->observe_camera_option(opt,value);
+        }
+
         void load_formats(cppcms::json::value &v)
         {
             guard g(cam_->lock());

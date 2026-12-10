@@ -153,7 +153,7 @@ void OpenLiveStacker::start_stream(CamStreamFormat format,double max_framerate)
     CamErrorCode options_error;
     auto supported_options = cam().supported_options(options_error);
     if(!options_error) {
-        for(auto option : {opt_exp, opt_gain, opt_temperature}) {
+        for(auto option : {opt_exp, opt_gain, opt_temperature, opt_black_level}) {
             if(std::find(supported_options.begin(),supported_options.end(),option) == supported_options.end())
                 continue;
             CamErrorCode error;
@@ -167,6 +167,7 @@ void OpenLiveStacker::start_stream(CamStreamFormat format,double max_framerate)
         handle_video_frame(cf);
     },e);
     e.check();
+    photo_metadata_.sensor = CameraDriver::sensor_info(driver_name_,cam(),format);
     current_format_ = format;
     stream_active_ = true;
     photography_->start();
@@ -189,6 +190,7 @@ void OpenLiveStacker::observe_camera_option(CamOptionId option,double value)
     case opt_exp: photo_metadata_.exposure_ms = value; break;
     case opt_gain: photo_metadata_.gain = value; break;
     case opt_temperature: photo_metadata_.temperature = value; break;
+    case opt_black_level: photo_metadata_.offset = value; break;
     default: break;
     }
 }
@@ -201,6 +203,7 @@ void OpenLiveStacker::init(std::string driver_name,int external_option)
         throw CamError("No such driver " + driver_name);
     int driver_id = driver_it - drivers.begin();
     driver_ = CameraDriver::get(driver_id,external_option);
+    driver_name_ = driver_name;
 
     cppcms::json::value config;
     config["service"]["api"]="http";

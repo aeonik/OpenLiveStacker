@@ -10,8 +10,8 @@ android {
         applicationId 'org.openlivestacker.photography'
         minSdk 24
         targetSdk 34
-        versionCode 154
-        versionName '53.1-photography'
+        versionCode 155
+        versionName '53.2-photography'
         ndk.abiFilters 'arm64-v8a', 'armeabi-v7a'
     }
 

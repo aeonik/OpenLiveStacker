@@ -162,6 +162,15 @@ namespace ols {
 
     std::ostream &operator<<(std::ostream &out,CamStreamFormat const &fmt);
 
+    enum class CamBitAlignment { unknown, msb, lsb };
+
+    struct CamSensorInfo {
+        double pixel_pitch_um = 0; // Native photosite pitch
+        int adc_bits = 0;          // Camera-reported native ADC depth
+        CamBitAlignment alignment = CamBitAlignment::unknown;
+        int bit_shift = -1;        // Left shift applied by the camera/SDK, when known
+    };
+
     ///
     /// frame received by \a frame_callback_type 
     ///
@@ -247,6 +256,9 @@ namespace ols {
         static void load_driver(std::string const &name,std::string base_path="",char const *option = nullptr,std::string camera_log="",int cam_debug = 0);
         /// list supported drivers
         static std::vector<std::string> drivers();
+        /// Optional plugin capability. Keeps Camera and CamFrame compatible with existing drivers.
+        static CamSensorInfo sensor_info(std::string const &driver,Camera const &camera,
+                                         CamStreamFormat const &format);
         /// get driver - by its order in the \a drivers result
         static std::unique_ptr<CameraDriver> get(int id,int external_option);
 

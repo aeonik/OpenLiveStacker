@@ -6,6 +6,8 @@
 extern "C" typedef ols::CameraDriver *(*cam_generator_ptr_type)(int,ols::CamErrorCode *);
 extern "C" typedef int (*cam_config_ptr_type)(char const *);
 extern "C" typedef void (*cam_log_ptr_type)(char const *,int );
+extern "C" typedef void (*cam_sensor_info_ptr_type)(ols::Camera const *,ols::CamStreamFormat const *,
+                                                   ols::CamSensorInfo *);
 
 namespace ols {
 
@@ -13,12 +15,22 @@ CamError::CamError(std::string const &msg) : std::runtime_error(msg)
 {
 }
 
-static std::vector<std::string> driver_names;
-static std::vector<cam_generator_ptr_type> driver_calls;
+struct DriverRegistration {
+    std::string name;
+    cam_generator_ptr_type create;
+    cam_sensor_info_ptr_type sensor_info;
+};
+static std::vector<DriverRegistration> driver_registrations;
+
+static std::vector<DriverRegistration>::const_iterator find_driver(std::string const &name)
+{
+    return std::find_if(driver_registrations.begin(),driver_registrations.end(),
+                        [&](DriverRegistration const &reg) { return reg.name == name; });
+}
 
 void CameraDriver::load_driver(std::string const &name,std::string base_path,char const *opt,std::string cam_log,int cam_debug)
 {
-    bool loaded = std::find(driver_names.begin(),driver_names.end(),name) != driver_names.end();
+    bool loaded = find_driver(name) != driver_registrations.end();
     if(loaded && !opt)
         return;
     if(!base_path.empty())
@@ -48,23 +60,40 @@ void CameraDriver::load_driver(std::string const &name,std::string base_path,cha
     }
 
     if(!loaded) {
-        driver_calls.insert(driver_calls.begin(),reinterpret_cast<cam_generator_ptr_type>(func));
-        driver_names.insert(driver_names.begin(),name);
+        void *info = so->resolve_symbol(("ols_get_" + name + "_sensor_info").c_str());
+        driver_registrations.insert(driver_registrations.begin(), {
+            name,reinterpret_cast<cam_generator_ptr_type>(func),
+            reinterpret_cast<cam_sensor_info_ptr_type>(info)
+        });
         so.release(); // we don't want to unload the library
     }
 }
 
 std::vector<std::string> CameraDriver::drivers()
 {
-    return driver_names;
+    std::vector<std::string> names;
+    names.reserve(driver_registrations.size());
+    for(auto const &reg : driver_registrations)
+        names.push_back(reg.name);
+    return names;
+}
+
+CamSensorInfo CameraDriver::sensor_info(std::string const &driver,Camera const &camera,
+                                       CamStreamFormat const &format)
+{
+    CamSensorInfo info;
+    auto registration = find_driver(driver);
+    if(registration != driver_registrations.end() && registration->sensor_info)
+        registration->sensor_info(&camera,&format,&info);
+    return info;
 }
 
 std::unique_ptr<CameraDriver> CameraDriver::get(int id,int external_option)
 {
-    if((unsigned)id >= driver_calls.size())
+    if((unsigned)id >= driver_registrations.size())
         throw CamError("Invalid driver id"); 
     CamErrorCode e;
-    std::unique_ptr<CameraDriver> r(driver_calls.at(id)(external_option,&e));
+    std::unique_ptr<CameraDriver> r(driver_registrations.at(id).create(external_option,&e));
     if(!r)
         throw CamError("Failed to load camera " + std::to_string(id) + ":" + e.message());
     return r;

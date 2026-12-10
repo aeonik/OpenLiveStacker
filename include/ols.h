@@ -88,6 +88,7 @@ namespace ols {
         std::recursive_mutex camera_lock_;
         std::unique_ptr<Camera> camera_;
         std::unique_ptr<CameraDriver> driver_;
+        std::string driver_name_;
         std::shared_ptr<PhotoCapture> photography_ = std::make_shared<PhotoCapture>();
         PhotoMetadata photo_metadata_;
         bool stream_active_ = false;

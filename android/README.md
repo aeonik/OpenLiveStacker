@@ -12,6 +12,10 @@ The camera driver reports a borrowed `CamFrame` through its stream callback. The
 
 The shutter worker registers requests in order. A separate save worker waits for its frame, encodes it with OpenCV, libtiff or CFITSIO, then publishes it using MediaStore. Stopping or changing the stream cancels requests still waiting for frames. Previously acquired frames can finish saving. FITS records the driver frame timestamp in `DATE-END`, the camera name, binning, frame number, stream format, Bayer pattern if present, and available exposure, gain and temperature settings reported by the camera API. A setting can change during an exposure, so those values describe the settings available to the application.
 
+FITS also records the camera's black-level setting (`OFFSET`, in camera control units), native photosite pitch (`PIXPITCH`, in micrometers before binning), and SDK-reported native ADC depth (`ADCBITS`). `BITPIX` still describes the FITS sample container. `BITALIGN` reports the documented sample alignment or `UNKNOWN`. `BITSHIFT` records a known camera/SDK left shift. The ASI1600MM Pro’s unbinned Mono16 stream records `MSB` and a shift of four when the SDK confirms normal-speed 12-bit operation. Other modes retain `UNKNOWN` where their alignment is unconfirmed. The writer preserves the delivered samples and uses the standard FITS unsigned-integer representation. These headers describe the reported settings and sample format and cannot establish upstream processing history.
+
+[ZWO camera and readout specifications](https://i.zwoastro.com/zwo-website/manuals/ASI1600_Manual_EN_V1.5.pdf) · [ZWO's 12-bit RAW16 range](https://bbs.zwoastro.com/d/7616-asi1600mm-cool-saturation) · [CFITSIO unsigned integers](https://heasarc.gsfc.nasa.gov/docs/software/fitsio/c/c_user/node23.html)
+
 ## Build
 
 Use Linux, JDK 21, Gradle 9.3.1, Android SDK Platform 36, Build Tools 36.1.0, NDK 29.0.14206865, CMake, Ninja, Git, GitHub CLI, curl, unzip, Python 3 and the CFITSIO, libtiff and libnova development headers. Set `OLS_SYSTEM_INCLUDE` if the headers live outside `/usr/include`. Make sure GitHub CLI can download public releases. Run from the repository root.
@@ -32,7 +36,7 @@ ctest --test-dir build --output-on-failure
 build/test_indigo_format_parsing
 ```
 
-The photography test exercises first-frame selection, partial frames, three queued shutter presses during streaming, buffer reuse, stream errors, write errors, monochrome and Bayer data, unsigned sample values, CFA tags, dimensions, FITS metadata and checksum verification.
+The photography test exercises first-frame selection, partial frames, three queued shutter presses during streaming, buffer reuse, stream errors, write errors, monochrome and Bayer data, unsigned sample values, CFA tags, dimensions, FITS metadata and checksum verification. It also checks a known 12-bit alignment and confirms that an aligned sample sequence with missing driver metadata remains marked unknown.
 
 The debug APK was tested in an Android 15 emulator using the bundled JPEG simulator and a synthetic 16-bit Bayer sequence. Testing covered the on-screen and Volume Up shutters, continued streaming through successive captures, the advanced view, simultaneous publication of PNG, JPEG, TIFF and FITS, exact scientific sample readback, and a forced write failure while preview remained live. The ASI1600MM Pro, physical USB permission exchange and detach, camera-side gain and binning, and the Android 7–9 storage path require device testing.
 

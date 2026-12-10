@@ -67,6 +67,22 @@ namespace ols {
                 number_key("EXPTIME",frame.metadata.exposure_ms / 1000.0,"Exposure setting in seconds");
                 number_key("GAIN",frame.metadata.gain,"Camera gain setting");
                 number_key("CCD-TEMP",frame.metadata.temperature,"Reported sensor temperature in C");
+                number_key("OFFSET",frame.metadata.offset,"Camera black level (control units)");
+                auto const &sensor = frame.metadata.sensor;
+                if(sensor.pixel_pitch_um > 0)
+                    number_key("PIXPITCH",sensor.pixel_pitch_um,"Native photosite pitch in micrometers");
+                if(sensor.adc_bits > 0)
+                    fits_write_key_lng(file,"ADCBITS",sensor.adc_bits,"Camera-reported native ADC depth",&status);
+                char const *alignment = "UNKNOWN";
+                switch(sensor.alignment) {
+                case CamBitAlignment::msb: alignment = "MSB"; break;
+                case CamBitAlignment::lsb: alignment = "LSB"; break;
+                case CamBitAlignment::unknown: break;
+                }
+                text_key("BITALIGN",alignment,"Documented sample bit alignment");
+                if(sensor.bit_shift >= 0)
+                    fits_write_key_lng(file,"BITSHIFT",sensor.bit_shift,"Camera/SDK left shift before FITS encoding",&status);
+
 
                 LONGLONG count = LONGLONG(image.cols) * image.rows;
                 for(int color=0;color<image.channels() && !status;color++) {

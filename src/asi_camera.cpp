@@ -85,6 +85,26 @@ namespace ols {
         {
             return info_.Name;
         }
+        CamSensorInfo sensor_info(CamStreamFormat const &format) const
+        {
+            CamSensorInfo sensor;
+            sensor.pixel_pitch_um = info_.PixelSize;
+            sensor.adc_bits = info_.BitDepth;
+            // ZWO documents the 4-bit shift for the ASI1600's 12-bit output.
+            // https://bbs.zwoastro.com/d/7616-asi1600mm-cool-saturation
+            // The 10-bit high-speed and binned modes have separate readout behavior.
+            if(format.format == stream_mono16 && format.bin == 1 && sensor.adc_bits == 12
+               && strcmp(info_.Name,"ZWO ASI1600MM Pro") == 0) {
+                long high_speed = 0;
+                ASI_BOOL automatic;
+                if(ASIGetControlValue(info_.CameraID,ASI_HIGH_SPEED_MODE,&high_speed,&automatic) == ASI_SUCCESS
+                   && high_speed == 0) {
+                    sensor.alignment = CamBitAlignment::msb;
+                    sensor.bit_shift = 4;
+                }
+            }
+            return sensor;
+        }
         /// Return list of suppored video formats
         virtual std::vector<CamStreamFormat> formats(CamErrorCode &)
         {
@@ -622,6 +642,12 @@ namespace ols {
 }
 
 extern "C" {
+    void ols_get_asi_sensor_info(ols::Camera const *camera,ols::CamStreamFormat const *format,
+                                ols::CamSensorInfo *info)
+    {
+        *info = static_cast<ols::ASICamera const *>(camera)->sensor_info(*format);
+    }
+
     ols::CameraDriver *ols_get_asi_driver(int cam_id,ols::CamErrorCode *e)
     {
         std::unique_ptr<ols::CameraDriver> p;
