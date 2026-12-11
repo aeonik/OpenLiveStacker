@@ -40,19 +40,25 @@ extern "C" {
         ols::PhotoCapture::Ticket ticket;
     };
 
-    void *ols_android_photo_request(int formats,char *error,int error_size)
+    void *ols_android_photo_request(int formats,char const *format_id,int *preview_lost,char *error,int error_size)
     {
+        std::string preview_error;
+        *preview_lost = 0;
         try {
             auto stacker = current_stacker();
             if(!stacker)
                 throw ols::CamError("Camera service is stopped");
             std::unique_ptr<AndroidPhoto> shot(new AndroidPhoto);
             shot->capture = stacker->photography();
-            shot->ticket = stacker->request_photo(formats & (ols::photo_tiff | ols::photo_fits));
+            shot->ticket = stacker->request_photo(format_id, formats & (ols::photo_tiff | ols::photo_fits),
+                                                   preview_error);
+            *preview_lost = !preview_error.empty();
+            snprintf(error,error_size,"%s",preview_error.c_str());
             return shot.release();
         }
         catch(std::exception const &e) {
-            snprintf(error,error_size,"%s",e.what());
+            *preview_lost = !preview_error.empty();
+            snprintf(error,error_size,"%s%s%s",e.what(),preview_error.empty() ? "" : "\n",preview_error.c_str());
             return nullptr;
         }
     }
@@ -238,7 +244,6 @@ extern "C" {
             return 1;
         }
         try {
-            stacker->photography()->stop("Camera service stopped");
             stacker->shutdown();
         }
         catch(std::exception const &e) {

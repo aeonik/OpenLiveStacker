@@ -70,11 +70,12 @@ public final class PhotographyActivity extends Activity {
     private Button shutter, formatButton, exposure, gain, streamButton;
     private TextView status;
     private View flash;
-    private boolean visible, streaming;
+    private boolean visible, streaming, switchingPhoto;
     private int formats, rotation;
     private boolean matchPreview, mirror, stretch;
     private JSONArray streamFormats = new JSONArray();
     private String streamFormat = "";
+    private String photoFormat = "";
     private SharedPreferences settings;
     private File recentThumbnail;
 
@@ -224,6 +225,7 @@ public final class PhotographyActivity extends Activity {
     }
 
     private void openAdvanced() {
+        if (switchingPhoto) return;
         Intent intent = new Intent(this, WViewActivity.class);
         if (getIntent().getExtras() != null) intent.putExtras(getIntent().getExtras());
         startActivity(intent);
@@ -282,9 +284,11 @@ public final class PhotographyActivity extends Activity {
     private void configureStream(JSONObject state) throws Exception {
         JSONArray choices = camera.list("/camera/formats");
         if (choices.length() == 0) throw new IOException("Camera has no available preview formats");
+        JSONObject first = choices.getJSONObject(0);
+        String photo = preferredFormat(choices, "photo_format", first).getString("format_id");
         String active = state.optString("format_id");
         if (!"streaming".equals(state.optString("status"))) {
-            active = choices.getJSONObject(0).getString("format_id");
+            active = preferredFormat(choices, "preview_format", defaultPreview(choices, first)).getString("format_id");
             startStream(active);
         }
         final String selected = active;
@@ -294,11 +298,41 @@ public final class PhotographyActivity extends Activity {
             streamFormats = choices;
             if (!selected.equals(streamFormat)) image.resetZoom();
             streamFormat = selected;
+            photoFormat = photo;
             stretch = stretchSetting.optDouble("value") == 1;
             setStreaming(true, "");
             startPreview();
         });
         refreshExposureAndGain();
+    }
+
+    private JSONObject preferredFormat(JSONArray choices, String key, JSONObject fallback) throws Exception {
+        String preferred = settings.getString(key, "");
+        for (int i = 0; i < choices.length(); i++) {
+            JSONObject choice = choices.getJSONObject(i);
+            if (preferred.equals(choice.getString("format_id"))) return choice;
+        }
+        return fallback;
+    }
+
+    private static JSONObject defaultPreview(JSONArray choices, JSONObject full) throws Exception {
+        final long targetPixels = 2_000_000L;
+        long fullPixels = (long) full.getInt("width") * full.getInt("height");
+        if (fullPixels <= targetPixels) return full;
+        JSONObject best = full;
+        long distance = fullPixels - targetPixels;
+        for (int i = 0; i < choices.length(); i++) {
+            JSONObject choice = choices.getJSONObject(i);
+            if (!choice.optBoolean("roi") || !full.getString("format").equals(choice.getString("format"))
+                    || full.getInt("bin") != choice.getInt("bin")) continue;
+            long pixels = (long) choice.getInt("width") * choice.getInt("height");
+            long candidateDistance = Math.abs(pixels - targetPixels);
+            if (pixels < fullPixels && candidateDistance < distance) {
+                best = choice;
+                distance = candidateDistance;
+            }
+        }
+        return best;
     }
 
     private void startStream(String id) throws Exception {
@@ -307,24 +341,40 @@ public final class PhotographyActivity extends Activity {
     }
 
     private void chooseStream() {
+        if (switchingPhoto) return;
         if (streamFormats.length() == 0 || !streaming) {
             connect();
             return;
         }
+        new AlertDialog.Builder(this).setTitle("Camera resolutions")
+                .setItems(new String[]{"Preview · " + streamFormat, "Photo · " + photoFormat},
+                        (dialog, index) -> chooseResolution(index == 1))
+                .setNegativeButton("Cancel", null).show();
+    }
+
+    private void chooseResolution(boolean photo) {
+        String active = photo ? photoFormat : streamFormat;
         String[] labels = new String[streamFormats.length()];
         int selected = -1;
         for (int i = 0; i < labels.length; i++) {
             labels[i] = streamFormats.optJSONObject(i).optString("format_id");
-            if (labels[i].equals(streamFormat)) selected = i;
+            if (labels[i].equals(active)) selected = i;
         }
-        new AlertDialog.Builder(this).setTitle("Stream, resolution and binning")
+        new AlertDialog.Builder(this).setTitle(photo ? "Photo resolution and binning" : "Preview resolution and binning")
                 .setSingleChoiceItems(labels, selected, (dialog, index) -> {
                     dialog.dismiss();
-                    if (labels[index].equals(streamFormat)) return;
-                    setStreaming(false, "Changing camera stream…");
+                    if (switchingPhoto || labels[index].equals(active)) return;
+                    if (photo) {
+                        photoFormat = labels[index];
+                        settings.edit().putString("photo_format", photoFormat).apply();
+                        status.setText("Photo resolution · " + photoFormat);
+                        return;
+                    }
+                    setStreaming(false, "Changing preview resolution…");
                     controls.execute(() -> {
                         try {
                             startStream(labels[index]);
+                            settings.edit().putString("preview_format", labels[index]).apply();
                             configureStream(camera.get("/camera/status"));
                         } catch (Exception failure) {
                             showCameraError(failure);
@@ -401,6 +451,7 @@ public final class PhotographyActivity extends Activity {
     }
 
     private void editOption(String label, String id, String unit) {
+        if (switchingPhoto) return;
         controls.execute(() -> {
             try {
                 JSONArray options = camera.list("/camera/options");
@@ -544,6 +595,7 @@ public final class PhotographyActivity extends Activity {
     }
 
     private void releaseShutter() {
+        if (switchingPhoto) return;
         if (!streaming) {
             status.setText("Start the live preview to take a photograph");
             return;
@@ -558,24 +610,40 @@ public final class PhotographyActivity extends Activity {
             return;
         }
         int outputs = formats;
+        String target = photoFormat;
+        boolean changingMode = !target.equals(streamFormat);
+        switchingPhoto = changingMode;
         boolean useStretch = matchPreview && stretch;
         int turn = matchPreview ? rotation : 0;
         boolean flip = matchPreview && mirror;
         flash.animate().cancel();
         flash.setAlpha(0.22f);
         flash.animate().alpha(0).setDuration(190).start();
-        status.setText("Waiting for the next frame…");
+        status.setText(changingMode ? "Capturing " + target + "…" : "Waiting for the next frame…");
         SHUTTER.execute(() -> {
+            int[] previewLost = new int[1];
             try {
                 OLSApi.OLS nativeApi = LiveStackerMain.ols.api;
                 byte[] error = new byte[2048];
-                Pointer ticket = nativeApi.ols_android_photo_request(outputs, error, error.length);
-                if (ticket == null) throw new IOException(Native.toString(error, "UTF-8"));
-                SAVER.execute(() -> save(nativeApi, ticket, outputs, useStretch, turn, flip));
+                Pointer ticket = nativeApi.ols_android_photo_request(outputs, target, previewLost, error, error.length);
+                String warning = Native.toString(error, "UTF-8");
+                if (ticket == null) throw new IOException(warning);
+                if (changingMode) finishAcquisition(true, previewLost[0] != 0,
+                        warning.isEmpty() ? "Saving photograph…" : warning);
+                SAVER.execute(() -> save(nativeApi, ticket, outputs, useStretch, turn, flip, warning));
             } catch (Exception failure) {
                 SHOTS.release();
-                message(detail(failure));
+                finishAcquisition(changingMode, previewLost[0] != 0, detail(failure));
             }
+        });
+    }
+
+    private void finishAcquisition(boolean changingMode, boolean previewLost, String text) {
+        runOnUiThread(() -> {
+            if (changingMode) switchingPhoto = false;
+            if (previewLost) setStreaming(false, text);
+            else if (visible) status.setText(text);
+            else Toast.makeText(getApplicationContext(), text, Toast.LENGTH_LONG).show();
         });
     }
 
@@ -587,7 +655,8 @@ public final class PhotographyActivity extends Activity {
         else status.setText("Storage permission was denied");
     }
 
-    private void save(OLSApi.OLS nativeApi, Pointer ticket, int outputs, boolean useStretch, int turn, boolean flip) {
+    private void save(OLSApi.OLS nativeApi, Pointer ticket, int outputs, boolean useStretch, int turn, boolean flip,
+                      String warning) {
         String instant = new SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(new Date());
         String stem = "OLS_" + instant + "_" + java.util.UUID.randomUUID().toString().substring(0, 8);
         String base = new File(getCacheDir(), stem).getPath();
@@ -595,6 +664,7 @@ public final class PhotographyActivity extends Activity {
         File small = new File(base + ".thumb.jpg");
         List<String> saved = new ArrayList<>();
         List<String> failures = new ArrayList<>();
+        if (!warning.isEmpty()) failures.add(warning);
         Uri latestUri = null;
         try {
             int done = nativeApi.ols_android_photo_save(ticket, base, outputs, useStretch ? 1 : 0,

@@ -1,4 +1,5 @@
 #include "camera.h"
+#include <algorithm>
 #include <mutex>
 #include <sstream>
 #include <iostream>
@@ -131,15 +132,21 @@ namespace ols {
             fmt.height = height_;
             fmt.framerate = -1;
             res.push_back(fmt);
+            if(!is_jpeg_ && width_ >= 12 && height_ >= 12 && stream_ != stream_yuv2) {
+                fmt.width = width_ / 12 * 4;
+                fmt.height = height_ / 12 * 4;
+                fmt.roi_den = 3;
+                res.push_back(fmt);
+            }
             return res;
         }
 
-        void handle_frame(int index)
+        void handle_frame(int index, CamStreamFormat format)
         {
             CamFrame frm;
             frm.unix_timestamp = frames_.at(index).first;
-            frm.width = width_;
-            frm.height = height_;
+            frm.width = format.width;
+            frm.height = format.height;
             std::vector<char> buf;
             cv::Mat img;
             if(is_jpeg_) {
@@ -154,6 +161,12 @@ namespace ols {
             }
             else {
                 img = load_tiff(frames_.at(index).second);
+                if(format.roi_den == 3) {
+                    // Keep both offsets even to preserve the Bayer phase.
+                    int x = (width_ - format.width) / 4 * 2;
+                    int y = (height_ - format.height) / 4 * 2;
+                    img = img(cv::Rect(x, y, format.width, format.height)).clone();
+                }
                 frm.data = img.data;
                 frm.bayer = bayer_;
                 frm.data_size = img.rows * img.cols * img.elemSize();
@@ -194,7 +207,12 @@ namespace ols {
                     stop_stream(e);
                     e.check();
                 }
-                if(format.format != stream_ || format.width != width_ || format.height != height_)
+                auto choices = formats(e);
+                auto selected = std::find_if(choices.begin(), choices.end(), [&](CamStreamFormat const &choice) {
+                    return format.format == choice.format && format.width == choice.width && format.height == choice.height
+                        && format.bin == choice.bin && format.roi_num == choice.roi_num && format.roi_den == choice.roi_den;
+                });
+                if(selected == choices.end())
                     throw SIMError("Invalid format");
                 {
                     std::unique_lock<std::mutex> guard(lock_);
@@ -213,7 +231,7 @@ namespace ols {
                                 return;
                         }
                         next_time += exposure_ * 1e-3;
-                        handle_frame(current_index_);
+                        handle_frame(current_index_, format);
                         if(current_dir_ == 1) {
                             if(current_index_ >= size - 1) {
                                 current_index_ = std::max(0,current_index_ - 1);

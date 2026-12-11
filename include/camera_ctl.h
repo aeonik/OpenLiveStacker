@@ -252,6 +252,7 @@ namespace ols {
                 v[i]["height"] = fmt.height;
                 v[i]["bin"] = fmt.bin;
                 v[i]["format"] = fmt_name;
+                v[i]["roi"] = fmt.roi_num != fmt.roi_den;
                 v[i]["framerate"] = fmt.framerate;
                 std::ostringstream ss;
                 ss << fmt;

@@ -43,7 +43,7 @@ public class OLSApi {
         int ols_android_run();
         int ols_android_shutdown();
         int ols_android_get_frames_count();
-        Pointer ols_android_photo_request(int formats, byte[] error, int errorSize);
+        Pointer ols_android_photo_request(int formats, String formatId, int[] previewLost, byte[] error, int errorSize);
         int ols_android_photo_save(Pointer ticket, String basePath, int formats, int stretch,
                                   int rotation, int mirror, byte[] error, int errorSize);
         int ols_downloader_jna_write(Pointer p,Pointer buffer,int length);

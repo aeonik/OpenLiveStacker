@@ -1,6 +1,7 @@
 #include "ols.h"
 #include <algorithm>
 #include <cstring>
+#include <exception>
 #include <iomanip>
 #include <cppcms/json.h>
 #include <cppcms/applications_pool.h>
@@ -134,7 +135,6 @@ void OpenLiveStacker::start_stream(CamStreamFormat format,double max_framerate)
     guard g(camera_lock_);
     if(stream_active_)
         stop_stream();
-    CamErrorCode e;
     max_framerate_ = max_framerate;
     int c = is_mono_stream(format.format) ? 1 : 3;
     int red=0,green=192,blue=0;
@@ -163,24 +163,118 @@ void OpenLiveStacker::start_stream(CamStreamFormat format,double max_framerate)
         }
     }
 
-    cam().start_stream(format,[=](CamFrame const &cf) {
+    start_camera_preview(format);
+    photo_metadata_.sensor = CameraDriver::sensor_info(driver_name_,cam(),format);
+}
+
+void OpenLiveStacker::activate_photo_queue()
+{
+    photography_->start();
+    if(stopping_) {
+        photography_->stop("Camera service stopped");
+        throw CamError("Camera service stopped");
+    }
+}
+
+void OpenLiveStacker::start_camera_preview(CamStreamFormat format)
+{
+    activate_photo_queue();
+    CamErrorCode e;
+    last_frame_ts_ = booster::ptime();
+    cam().start_stream(format,[this](CamFrame const &cf) {
         handle_video_frame(cf);
     },e);
     e.check();
-    photo_metadata_.sensor = CameraDriver::sensor_info(driver_name_,cam(),format);
     current_format_ = format;
     stream_active_ = true;
-    photography_->start();
 }
 
-PhotoCapture::Ticket OpenLiveStacker::request_photo(bool scientific)
+static std::string frame_error_message(CamFrame const &frame)
+{
+    if(!frame.data || !frame.data_size)
+        return "Camera reported a frame error";
+    auto data = static_cast<char const *>(frame.data);
+    return std::string(data, strnlen(data, frame.data_size));
+}
+
+PhotoCapture::Ticket OpenLiveStacker::request_photo(std::string const &format_id, bool scientific,
+                                                     std::string &preview_error)
 {
     guard g(camera_lock_);
     if(!stream_active_)
         throw CamError("Start the live preview before taking a photograph");
-    if(scientific && !photo_has_sensor_samples(current_format_.format))
-        throw CamError("Select a Mono, RAW, or RGB stream for TIFF or FITS");
-    return photography_->request(photo_metadata_);
+    if(stopping_)
+        throw CamError("Camera service stopped");
+    std::ostringstream active_id;
+    active_id << current_format_;
+    bool change_format = !format_id.empty() && format_id != active_id.str();
+    auto format = current_format_;
+    if(change_format) {
+        CamErrorCode e;
+        auto formats = cam().formats(e);
+        e.check();
+        auto found = std::find_if(formats.begin(), formats.end(), [&](CamStreamFormat const &candidate) {
+            std::ostringstream id;
+            id << candidate;
+            return id.str() == format_id;
+        });
+        if(found == formats.end())
+            throw CamError("Selected photo resolution is unavailable");
+        format = *found;
+    }
+    if(scientific && !photo_has_sensor_samples(format.format))
+        throw CamError("Select a Mono, RAW, or RGB photo format for TIFF or FITS");
+    if(!change_format)
+        return photography_->request(photo_metadata_);
+
+    auto preview_format = current_format_;
+    auto metadata = photo_metadata_;
+    metadata.bin = format.bin;
+    metadata.sensor = CameraDriver::sensor_info(driver_name_,cam(),format);
+
+    using Clock = std::chrono::steady_clock;
+    auto started = Clock::now();
+    PhotoCapture::Ticket ticket;
+    std::exception_ptr acquisition_error;
+    // Keep camera controls serialized until the preview mode is restored. The
+    // driver callback and service cancellation only use the photo queue lock.
+    try {
+        stop_stream();
+        activate_photo_queue();
+        ticket = photography_->request(metadata);
+        CamErrorCode e;
+        cam().start_stream(format,[capture = photography_, format](CamFrame const &frame) {
+            if(frame.format == stream_error)
+                capture->frame_error(frame_error_message(frame));
+            else if(frame.width == format.width && frame.height == format.height && frame.format == format.format)
+                capture->offer(frame);
+        },e);
+        e.check();
+        photography_->take(ticket);
+    }
+    catch(...) {
+        acquisition_error = std::current_exception();
+    }
+    auto acquired = Clock::now();
+    if(!stopping_) {
+        try {
+            stop_stream();
+            // Leave the last preview JPEG on screen throughout the switch.
+            start_camera_preview(preview_format);
+        }
+        catch(std::exception const &e) {
+            preview_error = std::string("Could not resume preview. Tap Camera to reconnect. ") + e.what();
+            BOOSTER_WARNING("photography") << preview_error;
+        }
+    }
+    if(acquisition_error)
+        std::rethrow_exception(acquisition_error);
+    using Ms = std::chrono::milliseconds;
+    BOOSTER_INFO("photography") << "Photo " << format << " from " << preview_format
+        << ": frame in " << std::chrono::duration_cast<Ms>(acquired - started).count()
+        << " ms, preview " << (stream_active_ ? "resumed" : "stopped") << " after "
+        << std::chrono::duration_cast<Ms>(Clock::now() - started).count() << " ms";
+    return ticket;
 }
 
 void OpenLiveStacker::observe_camera_option(CamOptionId option,double value)
@@ -256,13 +350,8 @@ void OpenLiveStacker::init(std::string driver_name,int external_option)
 void OpenLiveStacker::handle_video_frame(CamFrame const &cf)
 {
     std::shared_ptr<VideoFrame> photo_pixels;
-    if(cf.format == stream_error) {
-        if(cf.data && cf.data_size)
-            photography_->frame_error(std::string(static_cast<char const *>(cf.data),
-                                        strnlen(static_cast<char const *>(cf.data), cf.data_size)));
-        else
-            photography_->frame_error("Camera reported a frame error");
-    }
+    if(cf.format == stream_error)
+        photography_->frame_error(frame_error_message(cf));
     else {
         photo_pixels = photography_->offer(cf);
     }
@@ -389,13 +478,20 @@ void OpenLiveStacker::run()
 }
 void OpenLiveStacker::shutdown()
 {
+    cancel_photo_acquisition();
     web_service_->shutdown();
 }
+void OpenLiveStacker::cancel_photo_acquisition()
+{
+    stopping_ = true;
+    photography_->stop("Camera service stopped");
+}
+
 void OpenLiveStacker::stop()
 {
+    cancel_photo_acquisition();
     {
         guard g(camera_lock_);
-        photography_->stop("Camera service stopped");
         stream_active_ = false;
     }
     if(camera_) {

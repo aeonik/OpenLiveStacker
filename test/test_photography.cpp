@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "photography.h"
+#include "ols.h"
+#include "plate_solver.h"
 #include "tiffmat.h"
 #include <opencv2/imgcodecs.hpp>
 #include <tiffio.h>
@@ -12,6 +14,7 @@
 #include <iostream>
 #include <iterator>
 #include <filesystem>
+#include <fstream>
 
 namespace {
 using namespace ols;
@@ -96,6 +99,68 @@ void capture_test()
     auto recovered = capture.request({});
     capture.offer(sensor_frame(borrowed, 41));
     check(capture.take(recovered).counter == 41, "Capture failed after a recoverable stream error");
+}
+
+void resolution_test(std::filesystem::path const &out, char const *driver_dir)
+{
+    cv::Mat sensor(24, 36, CV_16UC1);
+    for(int y = 0; y < sensor.rows; y++)
+        for(int x = 0; x < sensor.cols; x++)
+            sensor.at<uint16_t>(y, x) = 4096 + 64 * y + x;
+    save_tiff(sensor, (out / "frame_00000001.tiff").string());
+    std::ofstream(out / "log.txt") << "1,1760000000.125\n";
+    std::ofstream(out / "info.json") << "{\"bayer\":\"RGGB\"}\n";
+    CameraDriver::load_driver("sim", driver_dir, out.string().c_str(), "", 0);
+    PlateSolver::init((out / "db").string(), "");
+    OpenLiveStacker stacker((out / "data").string());
+    stacker.init("sim");
+    stacker.open_camera(0);
+    try {
+        CamErrorCode error;
+        auto formats = stacker.cam().formats(error);
+        error.check();
+        check(formats.size() == 2, "Simulation did not expose both resolutions");
+        auto full = formats.front();
+        auto preview = formats.back();
+        std::ostringstream full_id, preview_id;
+        full_id << full;
+        preview_id << preview;
+        stacker.cam().set_parameter(opt_exp, 10, error);
+        error.check();
+        stacker.start_stream(preview, 10);
+
+        std::string preview_error;
+        auto capture = [&](std::string const &id) {
+            auto ticket = stacker.request_photo(id, true, preview_error);
+            check(preview_error.empty(), "Preview restart failed");
+            return stacker.photography()->take(ticket);
+        };
+        auto cropped = capture(preview_id.str());
+        check(cropped.width == 12 && cropped.height == 8 && cropped.bayer == bayer_rg,
+              "Preview capture dimensions or Bayer phase changed");
+        auto cropped_samples = static_cast<uint16_t const *>(cropped.pixels->data());
+        check(cropped_samples[0] == sensor.at<uint16_t>(8, 12), "Preview crop is not centered");
+
+        expect_error([&] { capture("unknown format"); }, "resolution is unavailable");
+        auto first = capture(full_id.str());
+        auto second = capture(full_id.str());
+        check(first.counter > cropped.counter && second.counter > first.counter, "Shutter reused a prior frame");
+        check(first.width == sensor.cols && first.height == sensor.rows && first.format == stream_raw16
+              && first.bayer == bayer_rg && first.metadata.exposure_ms == 10 && first.metadata.bin == 1,
+              "Switched capture used the wrong dimensions or metadata");
+        auto samples = static_cast<uint16_t const *>(first.pixels->data());
+        check(std::equal(samples, samples + sensor.total(), sensor.ptr<uint16_t>()),
+              "Full-frame capture altered sensor samples");
+        auto restored = capture(preview_id.str());
+        check(stacker.status() == CameraInterface::cam_streaming && stacker.stream_format().width == preview.width
+              && restored.width == preview.width && restored.height == preview.height && restored.counter > second.counter,
+              "Preview did not resume at the original resolution");
+    }
+    catch(...) {
+        stacker.close_camera();
+        throw;
+    }
+    stacker.close_camera();
 }
 
 void encoding_test(std::filesystem::path const &out)
@@ -293,7 +358,7 @@ static void sensor_metadata_test(std::filesystem::path const &out)
 }
 #endif
 
-int main()
+int main(int argc, char **argv)
 {
     try {
         auto id = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -302,6 +367,8 @@ int main()
         try {
             capture_test();
             encoding_test(out);
+            auto driver_dir = argc > 1 ? std::filesystem::path(argv[1]) : std::filesystem::absolute(argv[0]).parent_path();
+            resolution_test(out, driver_dir.string().c_str());
 #ifdef WITH_CFITSIO
             sensor_metadata_test(out);
 #endif

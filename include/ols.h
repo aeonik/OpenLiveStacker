@@ -62,13 +62,17 @@ namespace ols {
 
         std::string log_queues();
         std::shared_ptr<PhotoCapture> photography() const { return photography_; }
-        PhotoCapture::Ticket request_photo(bool scientific);
+        PhotoCapture::Ticket request_photo(std::string const &format_id, bool scientific,
+                                           std::string &preview_error);
         void observe_camera_option(CamOptionId option,double value) override;
 
 
     private:
         void guide(data_pointer_type p);
         void stop();
+        void cancel_photo_acquisition();
+        void start_camera_preview(CamStreamFormat format);
+        void activate_photo_queue();
         void handle_video_frame(CamFrame const &cf);
         static void set_plate_solving_image(data_pointer_type p);
 
@@ -90,6 +94,7 @@ namespace ols {
         std::unique_ptr<CameraDriver> driver_;
         std::string driver_name_;
         std::shared_ptr<PhotoCapture> photography_ = std::make_shared<PhotoCapture>();
+        std::atomic<bool> stopping_{false};
         PhotoMetadata photo_metadata_;
         bool stream_active_ = false;
         CamStreamFormat current_format_;
